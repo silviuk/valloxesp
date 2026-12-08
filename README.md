@@ -65,11 +65,17 @@ Very low values may effectively stop the fan.
 
 ### Advanced write enable
 
-Update the firmware and integration together. The four advanced numbers are
-disabled by default in Home Assistant. Enable the entities supported by your
-unit, then turn on **Enable advanced writes** twice within ten seconds. The
+Update both the firmware and the `vallox2mqtt` integration from
+`feature/advanced-register-writes`. The fork's `master` tracks kotope's upstream.
+The four advanced numbers are disabled by default in Home Assistant. Enable the
+entities supported by your unit, then turn on **Enable advanced writes** twice
+within ten seconds. The
 firmware locks after five minutes, on manual disable, and on every MQTT
 reconnect. Locking cancels queued advanced writes.
+
+[Vallox Dashboard 1.4.0](https://github.com/silviuk/vallox-dashboard/releases/tag/1.4.0)
+shows the switch under **Unit setpoints** in both the Tiles and Graphic layouts,
+and shows editors for available settings while the write window is open.
 
 Frost controls require per-unit firmware opt-in. Set
 `VALLOX_ENABLE_PREHEAT_WRITES` to `1` in your `valloxesp.h` only if the
