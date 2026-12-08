@@ -165,7 +165,7 @@ void Vallox::loop() {
   }
   if (advancedWriteWindow && !advancedWritesEnabled()) setAdvancedWritesEnabled(false);
   if (readbackVariable && now - readbackStarted >= READBACK_DEADLINE_MS) {
-    publishCommandResult("failed", readbackVariable, "readback_timeout");
+    publishCommandResult("failed", readbackVariable, "readback_timeout", readbackRequestId);
     readbackVariable = 0;
   }
   processWriteQueue();
@@ -211,44 +211,47 @@ void Vallox::setAdvancedWritesEnabled(bool enabled) {
   if (statusChangedCallback) statusChangedCallback();
 }
 
-void Vallox::rejectExtraValue(byte variable) {
-  publishCommandResult("failed", variable, "range");
+void Vallox::rejectExtraValue(byte variable, uint32_t requestId) {
+  publishCommandResult("failed", variable, "range", requestId);
 }
 
-bool Vallox::setExtraValue(byte variable, int value) {
+bool Vallox::setExtraValue(byte variable, int value, uint32_t requestId) {
   int i = extraIndex(variable);
   // Only registers with an encoder below can be written.
   if (i < 0 || !extraRegisters[i].writable) {
-    publishCommandResult("failed", variable, "readonly");
+    publishCommandResult("failed", variable, "readonly", requestId);
     return false;
   }
   const ExtraRegister &setting = extraRegisters[i];
   if (isAdvancedSetting(variable)) {
     if (!advancedWritesEnabled()) {
-      publishCommandResult("failed", variable, "locked");
+      publishCommandResult("failed", variable, "locked", requestId);
       return false;
     }
-    if (extraValues[i] < setting.min || extraValues[i] > setting.max) {
-      publishCommandResult("failed", variable, "unsupported");
+    if ((variable == VX_VARIABLE_PREHEAT_SETPOINT && !preheatWritesSupported) ||
+        ((variable == VX_VARIABLE_DEFROST_SETPOINT || variable == VX_VARIABLE_DEFROST_HYSTERESIS) &&
+         !defrostWritesSupported) ||
+        extraValues[i] < setting.min || extraValues[i] > setting.max) {
+      publishCommandResult("failed", variable, "unsupported", requestId);
       return false;
     }
   }
   if (value < setting.min || value > setting.max) {
-    publishCommandResult("failed", variable, "range");
+    rejectExtraValue(variable, requestId);
     return false;
   }
   if (extraMisses[i] >= EXTRA_MAX_MISSES) {
-    publishCommandResult("failed", variable, "unsupported");
+    publishCommandResult("failed", variable, "unsupported", requestId);
     return false;
   }
   byte raw = (byte)value;
   if (setting.decode == DEC_FAN_SPEED) raw = fanSpeed2Hex(value);
   if (setting.decode == DEC_NTC) raw = cel2Ntc(value);
   if (setting.decode == DEC_NTC && ntc2Cel(raw) != value) {
-    publishCommandResult("failed", variable, "range"); // no NTC code for this °C
+    rejectExtraValue(variable, requestId); // no NTC code for this °C
     return false;
   }
-  return scheduleWrite(variable, raw, VX_MSG_MAINBOARDS, WK_EXTRA, value);
+  return scheduleWrite(variable, raw, VX_MSG_MAINBOARDS, WK_EXTRA, value, requestId);
 }
 
 // setters — cache and MQTT state update only after the frame is transmitted
@@ -563,20 +566,25 @@ bool Vallox::setVariable(byte variable, byte value, byte target) {
 
 boolean Vallox::isBusBusy() {
   unsigned long now = millis();
-  return readbackVariable || receiveCount || (serial && serial->available()) ||
+  return receiveCount || (serial && serial->available()) ||
          now - lastBusActivity < REQUEST_GAP ||
          (pendingRequest && now - requestSentAt < WRITE_REPLY_WAIT_MS);
 }
 
-void Vallox::publishCommandResult(const char *result, byte variable, const char *reason) {
+void Vallox::publishCommandResult(const char *result, byte variable, const char *reason,
+                                  uint32_t requestId) {
   if (!debugPrintCallback) return;
   char buf[96];
-  snprintf(buf, sizeof(buf), "CMD_RESULT %s var=0x%02X %s", result, variable, reason ? reason : "");
+  if (requestId)
+    snprintf(buf, sizeof(buf), "CMD_RESULT %s var=0x%02X %s id=%lu",
+             result, variable, reason, (unsigned long)requestId);
+  else
+    snprintf(buf, sizeof(buf), "CMD_RESULT %s var=0x%02X %s", result, variable, reason);
   debugPrintCallback(String(buf));
 }
 
 void Vallox::failWrite(const PendingWrite &cmd, const char *reason) {
-  publishCommandResult("failed", cmd.variable, reason);
+  publishCommandResult("failed", cmd.variable, reason, cmd.requestId);
   if (cmd.kind == WK_STATUS) {
     statusAwaitingConfirm = false;
     statusMutex = false;
@@ -611,6 +619,7 @@ void Vallox::applyWriteCache(const PendingWrite &cmd) {
       readbackExpected = cmd.decoded;
       readbackStarted = millis();
       readbackPollSent = false;
+      readbackRequestId = cmd.requestId;
       return;
     }
     default: break;
@@ -619,34 +628,43 @@ void Vallox::applyWriteCache(const PendingWrite &cmd) {
     statusChangedCallback();
 }
 
-bool Vallox::scheduleWrite(byte variable, byte value, byte target, byte kind, int decoded) {
-  if (!serial) return false;
+bool Vallox::scheduleWrite(byte variable, byte value, byte target, byte kind, int decoded,
+                           uint32_t requestId) {
+  if (!serial) {
+    publishCommandResult("failed", variable, "disconnected", requestId);
+    return false;
+  }
 
   // Coalesce: newest value wins for the same setting; keep the original deadline.
   for (byte i = 0; i < writeCount; ++i) {
     if (writeQueue[i].variable == variable && writeQueue[i].target == target) {
+      if (writeQueue[i].requestId && writeQueue[i].requestId != requestId)
+        failWrite(writeQueue[i], "superseded");
       // Boost/fireplace: do not turn one activation into two; just refresh bits.
       writeQueue[i].value = value;
       writeQueue[i].kind = kind;
       writeQueue[i].decoded = decoded;
+      writeQueue[i].requestId = requestId;
       return true;
     }
   }
 
   // Idle and nothing queued ahead → transmit now (no ordering inversion).
-  if (writeCount == 0 && !isBusBusy()) {
+  if (writeCount == 0 && !isBusBusy() && !(kind == WK_EXTRA && readbackVariable)) {
     PendingWrite cmd = {};
     cmd.active = true; cmd.variable = variable; cmd.value = value;
     cmd.target = target; cmd.kind = kind; cmd.decoded = decoded; cmd.queuedAt = millis();
+    cmd.requestId = requestId;
     transmitVariable(variable, value, target);
     applyWriteCache(cmd);
-    publishCommandResult("sent", variable, "immediate");
+    publishCommandResult("sent", variable, "immediate", requestId);
     return true;
   }
 
   if (writeCount >= WRITE_QUEUE_LENGTH) {
     PendingWrite rejected = {};
     rejected.variable = variable; rejected.kind = kind;
+    rejected.requestId = requestId;
     failWrite(rejected, "overflow");
     return false;
   }
@@ -659,6 +677,7 @@ bool Vallox::scheduleWrite(byte variable, byte value, byte target, byte kind, in
   slot.kind = kind;
   slot.decoded = decoded;
   slot.queuedAt = millis();
+  slot.requestId = requestId;
   return true;
 }
 
@@ -674,8 +693,12 @@ void Vallox::processWriteQueue() {
   }
   if (!writeCount || isBusBusy()) return;
 
-  PendingWrite cmd = writeQueue[0];
-  for (byte i = 1; i < writeCount; ++i) writeQueue[i - 1] = writeQueue[i];
+  // An extra write owns the readback slot; routine controls can still use the bus.
+  byte ready = 0;
+  while (readbackVariable && ready < writeCount && writeQueue[ready].kind == WK_EXTRA) ++ready;
+  if (ready == writeCount) return;
+  PendingWrite cmd = writeQueue[ready];
+  for (byte i = ready + 1; i < writeCount; ++i) writeQueue[i - 1] = writeQueue[i];
   --writeCount;
   if (isAdvancedSetting(cmd.variable) && !advancedWritesEnabled()) {
     failWrite(cmd, "locked");
@@ -689,7 +712,7 @@ void Vallox::processWriteQueue() {
   }
   transmitVariable(cmd.variable, cmd.value, cmd.target);
   applyWriteCache(cmd);
-  publishCommandResult("sent", cmd.variable, "queued");
+  publishCommandResult("sent", cmd.variable, "queued", cmd.requestId);
 }
 
 void Vallox::transmitVariable(byte variable, byte value, byte target) {
@@ -783,7 +806,7 @@ void Vallox::processRequestQueue() {
     // Timed out: count consecutive misses for optional registers.
     noteRequestTimeout(pendingRequest, now);
     if (readbackPollSent && pendingRequest == readbackVariable) {
-      publishCommandResult("failed", readbackVariable, "readback_timeout");
+      publishCommandResult("failed", readbackVariable, "readback_timeout", readbackRequestId);
       readbackVariable = 0;
     }
     pendingRequest = 0;
@@ -883,10 +906,12 @@ void Vallox::decodeMessage(const byte message[]) {
     if (variable == readbackVariable) {
       if (!pollReply || !readbackPollSent) return;
       readbackVariable = 0;
-      if (decoded == readbackExpected)
-        publishCommandResult("verified", variable, "readback");
+      if (now - requestSentAt >= REQUEST_TIMEOUT || now - readbackStarted >= READBACK_DEADLINE_MS)
+        publishCommandResult("failed", variable, "readback_timeout", readbackRequestId);
+      else if (decoded == readbackExpected)
+        publishCommandResult("verified", variable, "readback", readbackRequestId);
       else
-        publishCommandResult("failed", variable, "readback_mismatch");
+        publishCommandResult("failed", variable, "readback_mismatch", readbackRequestId);
     }
     checkStatusChange(&extraValues[extra], decoded);
     return;

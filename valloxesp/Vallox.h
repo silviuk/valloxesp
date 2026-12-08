@@ -71,6 +71,7 @@ struct PendingWrite {
   byte kind;
   int decoded;
   unsigned long queuedAt; // original enqueue time; kept on coalesce
+  uint32_t requestId;
 };
 
 // senders and receivers
@@ -175,10 +176,14 @@ class Vallox {
 
     // Writes a writable extra register (e.g. motor percentages). Rejects
     // read-only, out-of-range and unsupported (backed-off) registers.
-    bool setExtraValue(byte variable, int value);
+    bool setExtraValue(byte variable, int value, uint32_t requestId = 0);
     bool advancedWritesEnabled() const;
     void setAdvancedWritesEnabled(bool enabled);
-    void rejectExtraValue(byte variable);
+    void rejectExtraValue(byte variable, uint32_t requestId);
+    void setFrostWritesSupported(bool preheat, bool defrost) {
+      preheatWritesSupported = preheat;
+      defrostWritesSupported = defrost;
+    }
     
     void setDebug(bool debug);
     boolean isInitOk();
@@ -216,11 +221,14 @@ class Vallox {
     unsigned long extraBackoffAt[EXTRA_REGISTER_COUNT] = {};
     int extraValues[EXTRA_REGISTER_COUNT]; // set to NOT_SET in the constructor
     bool advancedWriteWindow = false;
+    bool preheatWritesSupported = false;
+    bool defrostWritesSupported = false;
     unsigned long advancedWritesSince = 0;
     byte readbackVariable = 0;
     int readbackExpected = 0;
     unsigned long readbackStarted = 0;
     bool readbackPollSent = false;
+    uint32_t readbackRequestId = 0;
 
     // lock status (prevent sending and overriding different values until we have received the last)
     boolean statusMutex = false;
@@ -300,11 +308,13 @@ class Vallox {
     // generic setter
     bool setVariable(byte variable, byte value, byte target);
     bool setVariable(byte variable, byte value);
-    bool scheduleWrite(byte variable, byte value, byte target, byte kind, int decoded);
+    bool scheduleWrite(byte variable, byte value, byte target, byte kind, int decoded,
+                       uint32_t requestId = 0);
     void transmitVariable(byte variable, byte value, byte target);
     void applyWriteCache(const PendingWrite &cmd);
     void failWrite(const PendingWrite &cmd, const char *reason);
-    void publishCommandResult(const char *result, byte variable, const char *reason);
+    void publishCommandResult(const char *result, byte variable, const char *reason,
+                              uint32_t requestId = 0);
     boolean isBusBusy();
     void processWriteQueue();
   

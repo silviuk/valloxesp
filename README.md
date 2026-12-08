@@ -68,16 +68,32 @@ Very low values may effectively stop the fan.
 Update the firmware and integration together. The four advanced numbers are
 disabled by default in Home Assistant. Enable the entities supported by your
 unit, then turn on **Enable advanced writes** twice within ten seconds. The
-firmware reports the switch state and locks again after five minutes, when
-turned off, or after a reboot. Turning it off cancels queued advanced writes.
+firmware locks after five minutes, on manual disable, and on every MQTT
+reconnect. Locking cancels queued advanced writes.
 
-Direct MQTT clients can send a separate non-retained
-`{"advanced_writes_enabled": true}` command, then send the integer setting once
-the state topic reports that writes are enabled. The firmware requires a
-previously received, in-range reading from the target register. Confirm support
-in the unit's control-panel manual, including whether the optional preheater is
-installed. See the [Digit SE / VKL panel specifications](https://www.airflow.no/wp-content/uploads/2024/04/VAllox-digit-se-teknisk.pdf#page=15)
+Frost controls require per-unit firmware opt-in. Set
+`VALLOX_ENABLE_PREHEAT_WRITES` to `1` in your `valloxesp.h` only if the
+preheater is installed and the physical panel supports its setpoint. Set
+`VALLOX_ENABLE_DEFROST_WRITES` to `1` only if the panel supports the two
+defrost settings. The firmware also requires a previously received, in-range
+reading from the target register. See the
+[Digit SE / VKL panel specifications](https://www.airflow.no/wp-content/uploads/2024/04/VAllox-digit-se-teknisk.pdf#page=15)
 for the ranges above.
+
+The firmware reports a single-use `advanced_write_challenge` on its state
+topic. A direct MQTT client can publish a non-retained command containing
+`advanced_writes_enabled` (boolean) and `challenge` (the current value) to
+`vallox/set/unlock`, or to the configured command topic with `/unlock`
+appended. The challenge changes on each accepted lock command and MQTT
+reconnect. Use broker ACLs to restrict publishing on the unlock and command
+topics to trusted controllers, and publishing on the state and result topics
+to the ESP. The challenge protects against replay and broker ACLs control
+who may request an unlock.
+
+Home Assistant waits for `verified` or `failed` with the matching register and
+`request_id`. Direct MQTT clients can supply their own nonzero unsigned 32-bit
+`request_id` to receive the same correlation. If the result topic is customized
+in `valloxesp.h`, set the same topic in the integration's configuration.
 
 ## Extra register telemetry
 

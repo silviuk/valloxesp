@@ -8,7 +8,18 @@
           "name": "Friendly name",
           "state_topic": "Vallox MQTT state topic",
           "command_topic": "Vallox MQTT command topic",
-          "temperature_state_topic": "Vallox MQTT temperature state topic"
+          "temperature_state_topic": "Vallox MQTT temperature state topic",
+          "command_result_topic": "Vallox MQTT command result topic"
+        }
+      },
+      "reconfigure": {
+        "title": "Reconfigure Vallox2mqtt",
+        "data": {
+          "name": "Friendly name",
+          "state_topic": "Vallox MQTT state topic",
+          "command_topic": "Vallox MQTT command topic",
+          "temperature_state_topic": "Vallox MQTT temperature state topic",
+          "command_result_topic": "Vallox MQTT command result topic"
         }
       }
     },
@@ -17,6 +28,7 @@
     },
     "abort": {
       "single_instance_allowed": "Only a single configuration is allowed",
+      "reconfigure_successful": "Vallox2mqtt configuration updated.",
       "mqtt_required": "MQTT is required for this integration."
     }
   }

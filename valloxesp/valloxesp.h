@@ -19,3 +19,7 @@ const char* vallox_state_topic        = "vallox/state"; // dynamically updatig v
 const char* vallox_debug_topic        = "vallox/debug"; // debug topic
 
 const char* vallox_command_result_topic = "vallox/command_result"; // command accept/fail
+
+// Enable only after verifying these controls on this unit's physical panel.
+#define VALLOX_ENABLE_PREHEAT_WRITES 0
+#define VALLOX_ENABLE_DEFROST_WRITES 0

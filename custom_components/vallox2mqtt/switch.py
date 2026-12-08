@@ -2,6 +2,7 @@
 from homeassistant.components import persistent_notification
 from homeassistant.const import EntityCategory
 from homeassistant.core import callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.entity import Entity
 from homeassistant.components import switch
@@ -94,6 +95,7 @@ class ValloxAdvancedWriteSwitch(ValloxDigitSwitch):
     def __init__(self, hass, entry):
         super().__init__(hass, entry)
         self._cancel_confirmation = None
+        self._confirmation_challenge = None
 
     @property
     def unique_id(self):
@@ -120,12 +122,16 @@ class ValloxAdvancedWriteSwitch(ValloxDigitSwitch):
         if self._cancel_confirmation is not None:
             self._cancel_confirmation()
             self._cancel_confirmation = None
+            self._confirmation_challenge = None
             persistent_notification.async_dismiss(self.hass, self.unique_id)
 
     async def async_turn_on(self, **kwargs):
         if self.is_on:
             return
         if self._cancel_confirmation is None:
+            if not self.available:
+                raise HomeAssistantError("The Vallox firmware has not reported advanced write support.")
+            self._confirmation_challenge = self._vallox2mqtt.advanced_write_challenge
             persistent_notification.async_create(
                 self.hass,
                 "Only change settings supported by your Vallox model and installed hardware. "
@@ -138,9 +144,12 @@ class ValloxAdvancedWriteSwitch(ValloxDigitSwitch):
             )
             self.async_write_ha_state()
             return
+        challenge = self._confirmation_challenge
         self._clear_confirmation()
-        await self._vallox2mqtt.async_set_advanced_writes(True)
+        await self._vallox2mqtt.async_set_advanced_writes(True, challenge)
 
     async def async_turn_off(self, **kwargs):
         self._clear_confirmation()
-        await self._vallox2mqtt.async_set_advanced_writes(False)
+        await self._vallox2mqtt.async_set_advanced_writes(
+            False, self._vallox2mqtt.advanced_write_challenge,
+        )

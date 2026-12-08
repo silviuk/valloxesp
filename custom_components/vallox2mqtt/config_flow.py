@@ -12,6 +12,7 @@ from homeassistant.const import (
 from homeassistant.components.mqtt.climate import (
     CONF_TEMP_STATE_TOPIC)
 from .const import DOMAIN
+from . import CONF_COMMAND_RESULT_TOPIC
 
 import voluptuous as vol
 import homeassistant.helpers.config_validation as cv
@@ -20,7 +21,8 @@ CONF_SCHEMA = vol.Schema({
                 vol.Required(CONF_NAME, default="Ventilation"): cv.string,
                 vol.Required(CONF_STATE_TOPIC, default="vallox/state"): cv.string,
                 vol.Required(CONF_COMMAND_TOPIC, default="vallox/set"): cv.string,
-                vol.Required(CONF_TEMP_STATE_TOPIC, default="vallox/temp"): cv.string
+                vol.Required(CONF_TEMP_STATE_TOPIC, default="vallox/temp"): cv.string,
+                vol.Optional(CONF_COMMAND_RESULT_TOPIC, default="vallox/command_result"): cv.string,
 })
 
 _LOGGER = logging.getLogger(__name__)
@@ -65,6 +67,16 @@ class Vallox2mqttConfigFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
 
     async def _valid(self, input_data):
         return True
+
+    async def async_step_reconfigure(self, user_input=None):
+        """Allow existing units to configure their firmware's result topic."""
+        entry = self._get_reconfigure_entry()
+        if user_input is not None:
+            return self.async_update_reload_and_abort(entry, data_updates=user_input)
+        return self.async_show_form(
+            step_id="reconfigure",
+            data_schema=self.add_suggested_values_to_schema(CONF_SCHEMA, entry.data),
+        )
 
 #@config_entries.HANDLERS.register(DOMAIN)
 #class Vallox2mqttConfigFlow(data_entry_flow.FlowHandler):

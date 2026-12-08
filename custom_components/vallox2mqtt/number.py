@@ -100,6 +100,7 @@ class ValloxDigitNumber(NumberEntity):
         if self._key in ADVANCED_SETTINGS:
             return (
                 self._vallox2mqtt.advanced_writes_enabled is not None
+                and self._vallox2mqtt.supports_advanced_setting(self._key)
                 and value is not None
                 and self.native_min_value <= value <= self.native_max_value
             )

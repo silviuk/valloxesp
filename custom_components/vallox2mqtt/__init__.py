@@ -3,6 +3,8 @@
 import logging
 import json
 import asyncio
+import re
+import secrets
 
 from homeassistant.components.mqtt.const import CONF_STATE_TOPIC, CONF_COMMAND_TOPIC
 from homeassistant.const import CONF_NAME
@@ -13,11 +15,17 @@ import homeassistant.components.mqtt as mqtt
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 
 CONF_TEMP_STATE_TOPIC = "temperature_state_topic"
+CONF_COMMAND_RESULT_TOPIC = "command_result_topic"
 SIGNAL_STATE_UPDATED = f"{DOMAIN}.updated"
 AVAILABLE_MODES = ["HEAT", "FAN"]
-ADVANCED_SETTINGS = frozenset({
-    "max_fan_speed", "preheat_setpoint", "defrost_setpoint", "defrost_hysteresis_raw",
-})
+ADVANCED_SETTINGS = {
+    "max_fan_speed": "A5",
+    "preheat_setpoint": "A7",
+    "defrost_setpoint": "A8",
+    "defrost_hysteresis_raw": "B2",
+}
+WRITE_RESULT = re.compile(r"CMD_RESULT (verified|failed) var=0x([A-F0-9]{2}) ([a-z_]+) id=([0-9]{1,10})")
+WRITE_CHALLENGE = re.compile(r"[a-f0-9]{32}")
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -52,6 +60,8 @@ async def async_unload_entry(hass, entry):
         coordinator = hass.data[DOMAIN].pop(entry.entry_id)
         for unsubscribe in coordinator._subscriptions:
             unsubscribe()
+        for _, result in coordinator._pending_settings.values():
+            result.cancel()
 
     return unload_ok
 
@@ -75,6 +85,8 @@ class Vallox2mqtt():
         self._state_topic = config.get(CONF_STATE_TOPIC,'')
         self._temp_state_topic = config.get(CONF_TEMP_STATE_TOPIC,'')
         self._command_topic = config.get(CONF_COMMAND_TOPIC,'')
+        self._result_topic = config.get(CONF_COMMAND_RESULT_TOPIC, "vallox/command_result")
+        self._pending_settings = {}
         self._subscriptions = []
         self._topic_keys = {}
         self._qos = 0 # TODO: Take these from config
@@ -141,6 +153,29 @@ class Vallox2mqtt():
             self._subscriptions.append(
                 await mqtt.async_subscribe(self._hass, topic, message_received, self._qos)
             )
+        self._subscriptions.append(
+            await mqtt.async_subscribe(self._hass, self._result_topic, self._setting_result_received, 0)
+        )
+
+    async def _setting_result_received(self, msg):
+        """Resolve only a terminal result for this request and register."""
+        if msg.retain:
+            return
+        try:
+            data = json.loads(msg.payload)
+        except (ValueError, TypeError):
+            return
+        message = data.get("message") if isinstance(data, dict) else None
+        result = WRITE_RESULT.fullmatch(message) if isinstance(message, str) else None
+        if result is None:
+            return
+        status, register, reason, request_id = result.groups()
+        pending = self._pending_settings.get(int(request_id))
+        if pending is None:
+            return
+        expected_register, future = pending
+        if register == expected_register and not future.done():
+            future.set_result((status, reason))
 
     @property
     def device_info(self):
@@ -193,24 +228,57 @@ class Vallox2mqtt():
         await mqtt.async_publish(self._hass, self._command_topic, payload, self._qos, self._retain)
 
     async def _publish_setting(self, key, value):
-        """Publish a single setting, e.g. {"motor_in_percent": 90}."""
-        if key in ADVANCED_SETTINGS and not self.advanced_writes_enabled:
+        """Wait for register verification when writing an advanced setting."""
+        if key not in ADVANCED_SETTINGS:
+            await mqtt.async_publish(self._hass, self._command_topic, json.dumps({key: value}), self._qos, self._retain)
+            return
+        if not self.advanced_writes_enabled:
             raise HomeAssistantError("Enable advanced Vallox writes before changing this setting.")
-        payload = json.dumps({key: value})
-        await mqtt.async_publish(self._hass, self._command_topic, payload, self._qos, self._retain)
+        if not self.supports_advanced_setting(key):
+            raise HomeAssistantError("This Vallox setting requires per-unit firmware opt-in.")
+        request_id = secrets.randbits(32)
+        while not request_id or request_id in self._pending_settings:
+            request_id = secrets.randbits(32)
+        result = asyncio.get_running_loop().create_future()
+        self._pending_settings[request_id] = (ADVANCED_SETTINGS[key], result)
+        try:
+            async with asyncio.timeout(9):
+                payload = json.dumps({key: value, "request_id": request_id})
+                await mqtt.async_publish(self._hass, self._command_topic, payload, self._qos, False)
+                status, reason = await result
+        except TimeoutError as err:
+            raise HomeAssistantError(f"Vallox did not confirm {key}. Check the unit's reported value.") from err
+        finally:
+            self._pending_settings.pop(request_id, None)
+            result.cancel()
+        if status != "verified":
+            raise HomeAssistantError(f"Vallox rejected or could not verify {key} ({reason}).")
+
+    def supports_advanced_setting(self, key):
+        """Read firmware opt-ins for hardware-specific registers."""
+        if key == "max_fan_speed":
+            return True
+        capability = "preheat_writes_supported" if key == "preheat_setpoint" else "defrost_writes_supported"
+        return self._attrs.get(capability) is True
+
+    @property
+    def advanced_write_challenge(self):
+        """Get the current single-use firmware challenge."""
+        challenge = self._attrs.get("advanced_write_challenge")
+        return challenge if isinstance(challenge, str) and WRITE_CHALLENGE.fullmatch(challenge) else None
 
     @property
     def advanced_writes_enabled(self):
         """Return the firmware's confirmed write lock state, or None on older firmware."""
         enabled = self._attrs.get("advanced_writes_enabled")
-        return enabled if isinstance(enabled, bool) else None
+        return enabled if isinstance(enabled, bool) and self.advanced_write_challenge else None
 
-    async def async_set_advanced_writes(self, enabled):
-        """Request a write-lock change without changing local state optimistically."""
-        if self.advanced_writes_enabled is None:
-            raise HomeAssistantError("The Vallox firmware has not reported advanced write support.")
-        payload = json.dumps({"advanced_writes_enabled": enabled})
-        await mqtt.async_publish(self._hass, self._command_topic, payload, self._qos, False)
+    async def async_set_advanced_writes(self, enabled, challenge):
+        """Send a lock command tied to the challenge the user confirmed."""
+        if not challenge or challenge != self.advanced_write_challenge:
+            raise HomeAssistantError("The Vallox write challenge changed. Try the switch again.")
+        payload = json.dumps({"advanced_writes_enabled": enabled, "challenge": challenge})
+        await mqtt.async_publish(self._hass, f"{self._command_topic}/unlock", payload, self._qos, False)
 
     async def _publish_switch_on(self):
         """Set fireplace/boost switch on."""

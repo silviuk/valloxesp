@@ -5,6 +5,7 @@
 #ifdef ESP32
 #include <WiFi.h>
 #include <ESPmDNS.h>
+#include <esp_random.h>
 #else
 #include <ESP8266WiFi.h>
 #include <ESP8266mDNS.h>
@@ -20,17 +21,28 @@
 
 #define VALLOXESP_VERSION "2.0.0" // this version
 
+// Per-unit opt-ins in valloxesp.h. Older configurations remain buildable.
+#ifndef VALLOX_ENABLE_PREHEAT_WRITES
+#define VALLOX_ENABLE_PREHEAT_WRITES 0
+#endif
+#ifndef VALLOX_ENABLE_DEFROST_WRITES
+#define VALLOX_ENABLE_DEFROST_WRITES 0
+#endif
+
 // Callbacks
 void mqttCallback(char* topic, byte* payload, unsigned int payloadLength);
 
 WiFiClient wifiClient;
 PubSubClient client(mqtt_server, mqtt_port, mqttCallback, wifiClient);
 Vallox vx(DEBUG); 
+const String writeLockTopic = String(vallox_set_topic) + "/unlock";
+char writeChallenge[33] = {};
 
 unsigned long lastUpdated = 0;
 bool debug = DEBUG;
 
 void setup() {
+  vx.setFrostWritesSupported(VALLOX_ENABLE_PREHEAT_WRITES, VALLOX_ENABLE_DEFROST_WRITES);
   wifiConnect();
   mqttConnect();
 
@@ -93,8 +105,10 @@ void mqttConnect() {
     attempted = true;
     lastAttempt = millis();
     if (WiFi.status() != WL_CONNECTED || !client.connect(client_id, mqtt_username, mqtt_password)) return;
+    rotateWriteChallenge();
+    vx.setAdvancedWritesEnabled(false);
     publishAllData();
-    if (client.subscribe(vallox_set_topic)) {
+    if (client.subscribe(vallox_set_topic) && client.subscribe(writeLockTopic.c_str())) {
       // OK
       if (debug) {
         client.publish(vallox_debug_topic, "Subscribed to vallox set topic.");
@@ -104,6 +118,7 @@ void mqttConnect() {
       if (debug) {
         client.publish(vallox_debug_topic, "Failed to subscribe to vallox set topic.");
       }
+      client.disconnect();
     }
   }
 }
@@ -113,9 +128,31 @@ void publishAllData() {
   publishTemperatures();
 }
 
+uint32_t writeChallengeRandom() {
+#ifdef ESP32
+  return esp_random();
+#else
+  return ESP.random();
+#endif
+}
+
+void rotateWriteChallenge() {
+  snprintf(writeChallenge, sizeof(writeChallenge), "%08lx%08lx%08lx%08lx",
+           (unsigned long)writeChallengeRandom(), (unsigned long)writeChallengeRandom(),
+           (unsigned long)writeChallengeRandom(), (unsigned long)writeChallengeRandom());
+}
+
 void mqttCallback(char* topic, byte * payload, unsigned int length) {
   if (strcmp (vallox_set_topic, topic) == 0) {
     handleUpdate(payload, length);
+  } else if (writeLockTopic == topic) {
+    JsonDocument command;
+    if (deserializeJson(command, (const char*)payload, length)) return;
+    const char* challenge = command["challenge"].as<const char*>();
+    if (!challenge || !writeChallenge[0] || strcmp(challenge, writeChallenge) != 0 ||
+        !command["advanced_writes_enabled"].is<bool>()) return;
+    rotateWriteChallenge();
+    vx.setAdvancedWritesEnabled(command["advanced_writes_enabled"].as<bool>());
   }
 }
 
@@ -127,12 +164,6 @@ void handleUpdate(byte * payload, unsigned int length) {
     if (debug) {
       client.publish(vallox_debug_topic, error.c_str());
     }
-    return;
-  }
-
-  // Keep write authorization separate from settings commands.
-  if (d["advanced_writes_enabled"].is<bool>()) {
-    vx.setAdvancedWritesEnabled(d["advanced_writes_enabled"].as<bool>());
     return;
   }
 
@@ -180,9 +211,11 @@ void handleUpdate(byte * payload, unsigned int length) {
     {"defrost_setpoint", VX_VARIABLE_DEFROST_SETPOINT},
     {"defrost_hysteresis_raw", VX_VARIABLE_DEFROST_HYSTERESIS},
   };
+  const uint32_t requestId = d["request_id"].as<uint32_t>();
+  const JsonObjectConst fields = d.as<JsonObjectConst>();
   for (const auto &w : writable) {
-    if (d[w.key].is<int>()) vx.setExtraValue(w.variable, d[w.key].as<int>());
-    else if (!d[w.key].isNull()) vx.rejectExtraValue(w.variable);
+    if (d[w.key].is<int>()) vx.setExtraValue(w.variable, d[w.key].as<int>(), requestId);
+    else if (fields.containsKey(w.key)) vx.rejectExtraValue(w.variable, requestId);
   }
 
   // Activate boost/fireplace
@@ -215,6 +248,9 @@ void publishState() {
   root["motor_out"] = !vx.isMotorOut();
   root["front_heating"] = vx.isFrontHeating();
   root["advanced_writes_enabled"] = vx.advancedWritesEnabled();
+  root["advanced_write_challenge"] = writeChallenge;
+  root["preheat_writes_supported"] = bool(VALLOX_ENABLE_PREHEAT_WRITES);
+  root["defrost_writes_supported"] = bool(VALLOX_ENABLE_DEFROST_WRITES);
  
   // Int values
   root["speed"] = vx.getFanSpeed();
@@ -303,7 +339,7 @@ void debugPrint(String message) {
     JsonDocument root;
     root["message"] = message;
     String out; serializeJson(root, out);
-    client.beginPublish(vallox_command_result_topic, out.length(), false);
+    if (!client.beginPublish(vallox_command_result_topic, out.length(), false)) return;
     client.print(out);
     client.endPublish();
   }
