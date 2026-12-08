@@ -1,6 +1,20 @@
 # Vallox to home assistant
 Vallox SE (RS-485 supported) ventilation control software for ESP-01 & Home Assistant integration
 
+## Advanced-writes release
+
+[ValloxESP and vallox2mqtt 2.1.0](https://github.com/silviuk/valloxesp/releases/tag/v2.1.0)
+is built from this fork's advanced-writes branch. Update the firmware and
+integration together. The integration requires Home Assistant 2026.11.0 or newer.
+
+- Firmware source is in the tagged source archive under `valloxesp/`. Copy
+  your Wi-Fi, MQTT and OTA settings into its `valloxesp.h` before compiling
+  for your device. The release's ESP-01 binary targets the ESP8266 with 1 MB
+  flash and contains placeholder settings for build verification.
+- Install the fork release through HACS or extract the integration ZIP into
+  your Home Assistant configuration directory so it creates or updates
+  `custom_components/vallox2mqtt`. Restart Home Assistant after the update.
+
 # ESP-01 (valloxesp)
 See guide at https://www.creatingsmarthome.com/?p=73
 
@@ -8,7 +22,7 @@ Thanks for original vallox libary implementation by dirtyha:
 https://github.com/dirtyha/my-esp8266/tree/master/Vallox
 
 ## Build requirements
-- ArduinoJson 7.x (firmware 2.0.0 uses `JsonDocument`; ArduinoJson 6 no longer compiles)
+- ArduinoJson 7.x (firmware 2.0.0 and later use `JsonDocument`)
 - PubSubClient
 
 ## Tested and verified with:

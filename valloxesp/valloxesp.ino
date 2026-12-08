@@ -19,7 +19,7 @@
 
 #define DEBUG false // default value for debug
 
-#define VALLOXESP_VERSION "2.0.0" // this version
+#define VALLOXESP_VERSION "2.1.0" // this version
 
 // Per-unit opt-ins in valloxesp.h. Older configurations remain buildable.
 #ifndef VALLOX_ENABLE_PREHEAT_WRITES
