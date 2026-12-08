@@ -1,17 +1,20 @@
-"""Vallox2mqtt binary sensor with attributes"""
-import logging
+"""Vallox2mqtt sensors."""
 
-from homeassistant.helpers.entity import Entity
+from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
 
 from . import DOMAIN, SIGNAL_STATE_UPDATED
-from homeassistant.helpers.dispatcher import (
-    async_dispatcher_connect,
-    async_dispatcher_send,
-)
+from homeassistant.helpers.dispatcher import async_dispatcher_connect
 
 from homeassistant.const import EntityCategory, UnitOfTemperature, UnitOfTime
 
-_LOGGER = logging.getLogger(__name__)
+MEASUREMENT_DEVICE_CLASSES = {
+    "temp_outside": SensorDeviceClass.TEMPERATURE,
+    "temp_inside": SensorDeviceClass.TEMPERATURE,
+    "temp_incoming": SensorDeviceClass.TEMPERATURE,
+    "temp_exhaust": SensorDeviceClass.TEMPERATURE,
+    "post_heating_target": SensorDeviceClass.TEMPERATURE,
+    "boost_remaining": SensorDeviceClass.DURATION,
+}
 
 async def async_setup_entry(hass, entry, async_add_devices):
     """Setup sensor platform."""
@@ -23,12 +26,14 @@ async def async_setup_entry(hass, entry, async_add_devices):
       ValloxDigitAttributedSensor(hass, entry, "RH 1", 'rh_1', "%", "mdi:water-percent"),
       ValloxDigitAttributedSensor(hass, entry, "RH 2", 'rh_2', "%", "mdi:water-percent"),
       ValloxDigitAttributedSensor(hass, entry, "Service Counter", 'service_counter', "Months"),
-      ValloxDigitAttributedSensor(hass, entry, "Switch Type", 'switch_type', ""),
+      ValloxDigitAttributedSensor(hass, entry, "Switch Type", 'switch_type', None),
       ValloxDigitAttributedSensor(hass, entry, "CO2", 'co2', "ppm", "mdi:molecule-co2"),
       # Read-only extra registers: disabled by default, mostly diagnostic.
       ValloxDigitAttributedSensor(hass, entry, "Fault Code", 'fault_code', None, "mdi:alert-circle-outline", enabled_default=False, entity_category=EntityCategory.DIAGNOSTIC),
       ValloxDigitAttributedSensor(hass, entry, "Boost Remaining", 'boost_remaining', UnitOfTime.MINUTES, "mdi:timer-outline", enabled_default=False),
       ValloxDigitAttributedSensor(hass, entry, "Post Heating Target", 'post_heating_target', UnitOfTemperature.CELSIUS, "mdi:thermometer", enabled_default=False, entity_category=EntityCategory.DIAGNOSTIC),
+      # Keep the legacy sensor ID for existing dashboards and automations.
+      ValloxDigitAttributedSensor(hass, entry, "Bypass Setpoint", 'bypass_setpoint', UnitOfTemperature.CELSIUS, "mdi:thermometer", enabled_default=False, entity_category=EntityCategory.DIAGNOSTIC),
       ValloxDigitAttributedSensor(hass, entry, "Preheat Setpoint", 'preheat_setpoint', UnitOfTemperature.CELSIUS, "mdi:thermometer", enabled_default=False, entity_category=EntityCategory.DIAGNOSTIC),
       ValloxDigitAttributedSensor(hass, entry, "Defrost Setpoint", 'defrost_setpoint', UnitOfTemperature.CELSIUS, "mdi:snowflake-thermometer", enabled_default=False, entity_category=EntityCategory.DIAGNOSTIC),
       ValloxDigitAttributedSensor(hass, entry, "Defrost Hysteresis", 'defrost_hysteresis', UnitOfTemperature.CELSIUS, "mdi:thermometer-lines", enabled_default=False, entity_category=EntityCategory.DIAGNOSTIC),
@@ -36,12 +41,11 @@ async def async_setup_entry(hass, entry, async_add_devices):
       ValloxDigitAttributedSensor(hass, entry, "Max Fan Speed", 'max_fan_speed', None, "mdi:fan-chevron-up", enabled_default=False, entity_category=EntityCategory.DIAGNOSTIC),
    ])
 
-class ValloxDigitSensor(Entity):
+class ValloxDigitSensor(SensorEntity):
     """Base implementation of vallox sensor"""
     def __init__(self, hass, entry):
         """Initialize the sensor."""
         self._vallox2mqtt = hass.data[DOMAIN][entry.entry_id]
-        self._state = None
         self._config_entry = entry
 
     @property
@@ -71,8 +75,11 @@ class ValloxDigitAttributedSensor(ValloxDigitSensor):
         self._attr_entity_category = entity_category
         self._attr_name = attr_name
         self._fname = fname
-        self._unit = unit
+        self._attr_native_unit_of_measurement = unit
         self._icon = icon
+        self._attr_device_class = MEASUREMENT_DEVICE_CLASSES.get(attr_name)
+        if self._attr_device_class is not None:
+            self._attr_state_class = SensorStateClass.MEASUREMENT
 
     @property
     def unique_id(self):
@@ -85,21 +92,16 @@ class ValloxDigitAttributedSensor(ValloxDigitSensor):
         return f"{self._vallox2mqtt._name} {self._fname}"
 
     @property
-    def state(self):
-        """Return the state of the sensor."""
-        return self._vallox2mqtt._attrs.get(self._attr_name)
+    def native_value(self):
+        """Return the received value, omitting the legacy unread sentinel."""
+        value = self._vallox2mqtt._attrs.get(self._attr_name)
+        if isinstance(value, (int, float)) and value <= -999:
+            return None
+        return value
 
     @property
     def available(self) -> bool:
-        if self._attr_name in self._vallox2mqtt._attrs:
-          return self._vallox2mqtt._attrs[self._attr_name] is not None
-        else:
-          return False
-
-    @property
-    def unit_of_measurement(self):
-        """Return the unit of measurement of the sensor."""
-        return self._unit
+        return self.native_value is not None
 
     @property
     def icon(self):

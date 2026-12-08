@@ -3,9 +3,13 @@ Vallox SE (RS-485 supported) ventilation control software for ESP-01 & Home Assi
 
 ## Advanced-writes release
 
-[ValloxESP and vallox2mqtt 2.1.0](https://github.com/silviuk/valloxesp/releases/tag/v2.1.0)
-is built from this fork's advanced-writes branch. Update the firmware and
-integration together. The integration requires Home Assistant 2026.11.0 or newer.
+[ValloxESP 2.1.0](https://github.com/silviuk/valloxesp/releases/tag/v2.1.0)
+and [vallox2mqtt 2.1.1](https://github.com/silviuk/valloxesp/releases/tag/v2.1.1)
+are built from this fork's advanced-writes branch. The integration requires
+Home Assistant 2026.11.0 or newer. The 2.1.1 integration update restores
+long-term statistics for the temperature, boost remaining, and post-heating
+target sensors, and restores the legacy read-only Bypass setpoint sensor.
+The separate writable Bypass number is still available.
 
 - Firmware source is in the tagged source archive under `valloxesp/`. Copy
   your Wi-Fi, MQTT and OTA settings into its `valloxesp.h` before compiling
