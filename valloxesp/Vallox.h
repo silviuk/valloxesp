@@ -22,6 +22,8 @@
 #define WRITE_REPLY_WAIT_MS 300 // treat an outstanding poll as blocking writes for this long
 #define WRITE_HOLD_MS 2500 // max wait for bus idle before failing a queued write
 #define WRITE_QUEUE_LENGTH 6
+#define READBACK_DEADLINE_MS 5000
+#define ADVANCED_WRITE_WINDOW_MS 300000UL
 #define EXTRA_MAX_MISSES 3 // consecutive unanswered polls before backing off
 #define EXTRA_BACKOFF_INTERVAL 3600000UL // probe unanswered registers hourly
 
@@ -35,7 +37,7 @@ enum WriteKind : byte {
   WK_SERVICE_COUNTER,
   WK_STATUS,
   WK_SWITCH_ON,
-  WK_EXTRA // writable extra register; decoded value goes to extraValues
+  WK_EXTRA // writable extra register; cache updated from the mainboard reply
 };
 
 // How an extra register's raw byte is decoded
@@ -174,6 +176,9 @@ class Vallox {
     // Writes a writable extra register (e.g. motor percentages). Rejects
     // read-only, out-of-range and unsupported (backed-off) registers.
     bool setExtraValue(byte variable, int value);
+    bool advancedWritesEnabled() const;
+    void setAdvancedWritesEnabled(bool enabled);
+    void rejectExtraValue(byte variable);
     
     void setDebug(bool debug);
     boolean isInitOk();
@@ -210,6 +215,12 @@ class Vallox {
     byte extraMisses[EXTRA_REGISTER_COUNT] = {};
     unsigned long extraBackoffAt[EXTRA_REGISTER_COUNT] = {};
     int extraValues[EXTRA_REGISTER_COUNT]; // set to NOT_SET in the constructor
+    bool advancedWriteWindow = false;
+    unsigned long advancedWritesSince = 0;
+    byte readbackVariable = 0;
+    int readbackExpected = 0;
+    unsigned long readbackStarted = 0;
+    bool readbackPollSent = false;
 
     // lock status (prevent sending and overriding different values until we have received the last)
     boolean statusMutex = false;

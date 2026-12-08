@@ -13,10 +13,11 @@ const ExtraRegister extraRegisters[] = {
   {VX_VARIABLE_ALARM_FLAGS,            DEC_BIT_FREEZE, POLL_LIVE,    false, 0, 0},
   {VX_VARIABLE_BYPASS_SETPOINT,        DEC_NTC,        POLL_SETTING, true,
    VX_BYPASS_SETPOINT_MIN, VX_BYPASS_SETPOINT_MAX},
-  {VX_VARIABLE_PREHEAT_SETPOINT,       DEC_NTC,        POLL_SETTING, false, 0, 0},
-  {VX_VARIABLE_DEFROST_SETPOINT,       DEC_NTC,        POLL_SETTING, false, 0, 0},
-  {VX_VARIABLE_DEFROST_HYSTERESIS,     DEC_RAW,        POLL_SETTING, false, 0, 0},
-  {VX_VARIABLE_MAX_FAN_SPEED,          DEC_FAN_SPEED,  POLL_SETTING, false, 0, 0},
+  {VX_VARIABLE_PREHEAT_SETPOINT,       DEC_NTC,        POLL_SETTING, true, -6, 15},
+  {VX_VARIABLE_DEFROST_SETPOINT,       DEC_NTC,        POLL_SETTING, true, -6, 15},
+  // MQTT and the bus both use thirds of a degree for this register.
+  {VX_VARIABLE_DEFROST_HYSTERESIS,     DEC_RAW,        POLL_SETTING, true, 3, 30},
+  {VX_VARIABLE_MAX_FAN_SPEED,          DEC_FAN_SPEED,  POLL_SETTING, true, 1, 8},
   {VX_VARIABLE_MOTOR_IN_PERCENT,       DEC_RAW,        POLL_SETTING, true,
    VX_MOTOR_PERCENT_MIN, VX_MOTOR_PERCENT_MAX},
   {VX_VARIABLE_MOTOR_OUT_PERCENT,      DEC_RAW,        POLL_SETTING, true,
@@ -24,6 +25,13 @@ const ExtraRegister extraRegisters[] = {
 };
 static_assert(sizeof(extraRegisters) / sizeof(extraRegisters[0]) == EXTRA_REGISTER_COUNT,
               "EXTRA_REGISTER_COUNT must match extraRegisters[]");
+
+static bool isAdvancedSetting(byte variable) {
+  return variable == VX_VARIABLE_MAX_FAN_SPEED ||
+         variable == VX_VARIABLE_PREHEAT_SETPOINT ||
+         variable == VX_VARIABLE_DEFROST_SETPOINT ||
+         variable == VX_VARIABLE_DEFROST_HYSTERESIS;
+}
 
 // VX fan speed (1-8) conversion table
 const uint8_t vxFanSpeeds[] = {
@@ -155,6 +163,11 @@ void Vallox::loop() {
     lastRetryLoop = now;
     retryLoop();
   }
+  if (advancedWriteWindow && !advancedWritesEnabled()) setAdvancedWritesEnabled(false);
+  if (readbackVariable && now - readbackStarted >= READBACK_DEADLINE_MS) {
+    publishCommandResult("failed", readbackVariable, "readback_timeout");
+    readbackVariable = 0;
+  }
   processWriteQueue();
   processRequestQueue();
 }
@@ -178,15 +191,49 @@ int Vallox::getExtraValue(byte variable) {
   return i < 0 ? NOT_SET : extraValues[i];
 }
 
+bool Vallox::advancedWritesEnabled() const {
+  return advancedWriteWindow && millis() - advancedWritesSince < ADVANCED_WRITE_WINDOW_MS;
+}
+
+void Vallox::setAdvancedWritesEnabled(bool enabled) {
+  advancedWriteWindow = enabled;
+  advancedWritesSince = millis();
+  if (!enabled) {
+    byte remaining = 0;
+    for (byte i = 0; i < writeCount; ++i) {
+      if (isAdvancedSetting(writeQueue[i].variable))
+        failWrite(writeQueue[i], "locked");
+      else
+        writeQueue[remaining++] = writeQueue[i];
+    }
+    writeCount = remaining;
+  }
+  if (statusChangedCallback) statusChangedCallback();
+}
+
+void Vallox::rejectExtraValue(byte variable) {
+  publishCommandResult("failed", variable, "range");
+}
+
 bool Vallox::setExtraValue(byte variable, int value) {
   int i = extraIndex(variable);
   // Only registers with an encoder below can be written.
-  if (i < 0 || !extraRegisters[i].writable ||
-      (extraRegisters[i].decode != DEC_RAW && extraRegisters[i].decode != DEC_NTC)) {
+  if (i < 0 || !extraRegisters[i].writable) {
     publishCommandResult("failed", variable, "readonly");
     return false;
   }
-  if (value < extraRegisters[i].min || value > extraRegisters[i].max) {
+  const ExtraRegister &setting = extraRegisters[i];
+  if (isAdvancedSetting(variable)) {
+    if (!advancedWritesEnabled()) {
+      publishCommandResult("failed", variable, "locked");
+      return false;
+    }
+    if (extraValues[i] < setting.min || extraValues[i] > setting.max) {
+      publishCommandResult("failed", variable, "unsupported");
+      return false;
+    }
+  }
+  if (value < setting.min || value > setting.max) {
     publishCommandResult("failed", variable, "range");
     return false;
   }
@@ -194,8 +241,10 @@ bool Vallox::setExtraValue(byte variable, int value) {
     publishCommandResult("failed", variable, "unsupported");
     return false;
   }
-  byte raw = extraRegisters[i].decode == DEC_NTC ? cel2Ntc(value) : (byte)value;
-  if (extraRegisters[i].decode == DEC_NTC && ntc2Cel(raw) != value) {
+  byte raw = (byte)value;
+  if (setting.decode == DEC_FAN_SPEED) raw = fanSpeed2Hex(value);
+  if (setting.decode == DEC_NTC) raw = cel2Ntc(value);
+  if (setting.decode == DEC_NTC && ntc2Cel(raw) != value) {
     publishCommandResult("failed", variable, "range"); // no NTC code for this °C
     return false;
   }
@@ -514,7 +563,7 @@ bool Vallox::setVariable(byte variable, byte value, byte target) {
 
 boolean Vallox::isBusBusy() {
   unsigned long now = millis();
-  return receiveCount || (serial && serial->available()) ||
+  return readbackVariable || receiveCount || (serial && serial->available()) ||
          now - lastBusActivity < REQUEST_GAP ||
          (pendingRequest && now - requestSentAt < WRITE_REPLY_WAIT_MS);
 }
@@ -558,10 +607,11 @@ void Vallox::applyWriteCache(const PendingWrite &cmd) {
       switchActivationPending = true;
       break; // wait for flags06; block further activates until then
     case WK_EXTRA: {
-      int i = extraIndex(cmd.variable);
-      if (i >= 0) extraValues[i] = cmd.decoded;
-      requestVariable(cmd.variable); // read back; settings are otherwise polled every 5 min
-      break;
+      readbackVariable = cmd.variable;
+      readbackExpected = cmd.decoded;
+      readbackStarted = millis();
+      readbackPollSent = false;
+      return;
     }
     default: break;
   }
@@ -627,6 +677,10 @@ void Vallox::processWriteQueue() {
   PendingWrite cmd = writeQueue[0];
   for (byte i = 1; i < writeCount; ++i) writeQueue[i - 1] = writeQueue[i];
   --writeCount;
+  if (isAdvancedSetting(cmd.variable) && !advancedWritesEnabled()) {
+    failWrite(cmd, "locked");
+    return;
+  }
   if (cmd.kind == WK_SWITCH_ON &&
       data.is_switch_active.lastReceived && data.is_switch_active.value) {
     switchActivationPending = false;
@@ -658,8 +712,12 @@ void Vallox::transmitVariable(byte variable, byte value, byte target) {
     packetCallback(message, VX_MSG_LENGTH, (char*)"packetSent");
   }
 
-  // Do not fabricate a status acknowledgement that can release our own lock.
-  if (variable == VX_VARIABLE_STATUS) { lastBusActivity = millis(); return; }
+  // Wait for the real mainboard response for status and verified settings.
+  const int extra = extraIndex(variable);
+  if (variable == VX_VARIABLE_STATUS || (extra >= 0 && extraRegisters[extra].writable)) {
+    lastBusActivity = millis();
+    return;
+  }
 
   message[1] = VX_MSG_MAINBOARD_1;
   message[2] = VX_MSG_PANELS;
@@ -724,14 +782,25 @@ void Vallox::processRequestQueue() {
   if (pendingRequest) {
     // Timed out: count consecutive misses for optional registers.
     noteRequestTimeout(pendingRequest, now);
+    if (readbackPollSent && pendingRequest == readbackVariable) {
+      publishCommandResult("failed", readbackVariable, "readback_timeout");
+      readbackVariable = 0;
+    }
     pendingRequest = 0;
   }
-  if (writeCount || !requestCount || receiveCount || serial->available() ||
+  if ((!readbackVariable && (writeCount || !requestCount)) || receiveCount || serial->available() ||
       now - lastBusActivity < REQUEST_GAP || now - requestSentAt < REQUEST_GAP) return;
-  byte variable = requestQueue[0];
-  for (byte i = 1; i < requestCount; ++i) requestQueue[i - 1] = requestQueue[i];
-  --requestCount;
-  if (isBackedOff(variable, now)) return; // skip unanswered register for now
+  byte variable;
+  if (readbackVariable) {
+    if (readbackPollSent) return;
+    variable = readbackVariable;
+    readbackPollSent = true;
+  } else {
+    variable = requestQueue[0];
+    for (byte i = 1; i < requestCount; ++i) requestQueue[i - 1] = requestQueue[i];
+    --requestCount;
+    if (isBackedOff(variable, now)) return;
+  }
   pendingRequest = variable;
   requestSentAt = now;
   byte message[VX_MSG_LENGTH];
@@ -799,10 +868,8 @@ void Vallox::decodeMessage(const byte message[]) {
 
   // Only a checksum-valid mainboard response addressed to this poller
   // completes an outstanding poll. Other bus traffic still updates the cache.
-  if (message[1] == VX_MSG_MAINBOARD_1 &&
-      message[2] == VX_MSG_THIS_PANEL && variable == pendingRequest) {
-    pendingRequest = 0;
-  }
+  const bool pollReply = message[2] == VX_MSG_THIS_PANEL && variable == pendingRequest;
+  if (pollReply) pendingRequest = 0;
   int extra = extraIndex(variable);
   if (extra >= 0) {
     extraMisses[extra] = 0; // answered: supported
@@ -812,6 +879,14 @@ void Vallox::decodeMessage(const byte message[]) {
       case DEC_FAN_SPEED: decoded = hex2FanSpeed(value); break;
       case DEC_BIT_FREEZE: decoded = (value & VX_CELL_FREEZE_ALARM) != 0; break;
       case DEC_RAW: default: break;
+    }
+    if (variable == readbackVariable) {
+      if (!pollReply || !readbackPollSent) return;
+      readbackVariable = 0;
+      if (decoded == readbackExpected)
+        publishCommandResult("verified", variable, "readback");
+      else
+        publishCommandResult("failed", variable, "readback_mismatch");
     }
     checkStatusChange(&extraValues[extra], decoded);
     return;

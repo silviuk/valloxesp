@@ -1,4 +1,8 @@
 """Vallox2mqtt boost/fireplace switch"""
+from homeassistant.components import persistent_notification
+from homeassistant.const import EntityCategory
+from homeassistant.core import callback
+from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.entity import Entity
 from homeassistant.components import switch
 from homeassistant.components.switch import (
@@ -27,7 +31,8 @@ def setup_platform(hass, config, add_entities, discovery_info=None):
 async def async_setup_entry(hass, entry, async_add_devices):
     """Setup sensor platform."""
     async_add_devices([
-      ValloxDigitSwitch(hass, entry)
+      ValloxDigitSwitch(hass, entry),
+      ValloxAdvancedWriteSwitch(hass, entry),
     ])
 
 class ValloxDigitSwitch(SwitchEntity):
@@ -79,3 +84,63 @@ class ValloxDigitSwitch(SwitchEntity):
     async def async_turn_off(self, **kwargs):
         """Turn off switch."""
         # Can't turn off, vallox does not allow that
+
+
+class ValloxAdvancedWriteSwitch(ValloxDigitSwitch):
+    """Ask for confirmation before opening the firmware's advanced-write window."""
+
+    _attr_entity_category = EntityCategory.CONFIG
+
+    def __init__(self, hass, entry):
+        super().__init__(hass, entry)
+        self._cancel_confirmation = None
+
+    @property
+    def unique_id(self):
+        return f"{DOMAIN}_{self._config_entry.entry_id}_advanced_writes"
+
+    @property
+    def name(self):
+        return f"{self._vallox2mqtt._name} Enable advanced writes"
+
+    @property
+    def available(self):
+        return self._vallox2mqtt.advanced_writes_enabled is not None
+
+    @property
+    def is_on(self):
+        return self._vallox2mqtt.advanced_writes_enabled
+
+    async def async_added_to_hass(self):
+        await super().async_added_to_hass()
+        self.async_on_remove(self._clear_confirmation)
+
+    @callback
+    def _clear_confirmation(self, _now=None):
+        if self._cancel_confirmation is not None:
+            self._cancel_confirmation()
+            self._cancel_confirmation = None
+            persistent_notification.async_dismiss(self.hass, self.unique_id)
+
+    async def async_turn_on(self, **kwargs):
+        if self.is_on:
+            return
+        if self._cancel_confirmation is None:
+            persistent_notification.async_create(
+                self.hass,
+                "Only change settings supported by your Vallox model and installed hardware. "
+                "Toggle again within 10 seconds to allow advanced writes for five minutes.",
+                title="Enable Vallox advanced writes",
+                notification_id=self.unique_id,
+            )
+            self._cancel_confirmation = async_call_later(
+                self.hass, 10, self._clear_confirmation,
+            )
+            self.async_write_ha_state()
+            return
+        self._clear_confirmation()
+        await self._vallox2mqtt.async_set_advanced_writes(True)
+
+    async def async_turn_off(self, **kwargs):
+        self._clear_confirmation()
+        await self._vallox2mqtt.async_set_advanced_writes(False)

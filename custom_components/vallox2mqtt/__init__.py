@@ -6,6 +6,7 @@ import asyncio
 
 from homeassistant.components.mqtt.const import CONF_STATE_TOPIC, CONF_COMMAND_TOPIC
 from homeassistant.const import CONF_NAME
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from .const import DOMAIN, PLATFORMS, NAME, MODEL, MANUFACTURER
 import homeassistant.components.mqtt as mqtt
@@ -14,6 +15,9 @@ from homeassistant.helpers.dispatcher import async_dispatcher_send
 CONF_TEMP_STATE_TOPIC = "temperature_state_topic"
 SIGNAL_STATE_UPDATED = f"{DOMAIN}.updated"
 AVAILABLE_MODES = ["HEAT", "FAN"]
+ADVANCED_SETTINGS = frozenset({
+    "max_fan_speed", "preheat_setpoint", "defrost_setpoint", "defrost_hysteresis_raw",
+})
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -190,8 +194,23 @@ class Vallox2mqtt():
 
     async def _publish_setting(self, key, value):
         """Publish a single setting, e.g. {"motor_in_percent": 90}."""
+        if key in ADVANCED_SETTINGS and not self.advanced_writes_enabled:
+            raise HomeAssistantError("Enable advanced Vallox writes before changing this setting.")
         payload = json.dumps({key: value})
         await mqtt.async_publish(self._hass, self._command_topic, payload, self._qos, self._retain)
+
+    @property
+    def advanced_writes_enabled(self):
+        """Return the firmware's confirmed write lock state, or None on older firmware."""
+        enabled = self._attrs.get("advanced_writes_enabled")
+        return enabled if isinstance(enabled, bool) else None
+
+    async def async_set_advanced_writes(self, enabled):
+        """Request a write-lock change without changing local state optimistically."""
+        if self.advanced_writes_enabled is None:
+            raise HomeAssistantError("The Vallox firmware has not reported advanced write support.")
+        payload = json.dumps({"advanced_writes_enabled": enabled})
+        await mqtt.async_publish(self._hass, self._command_topic, payload, self._qos, False)
 
     async def _publish_switch_on(self):
         """Set fireplace/boost switch on."""

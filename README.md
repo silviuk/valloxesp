@@ -47,16 +47,39 @@ Contained entities:
 | `motor_in_percent` | 0xB0, supply fan adjustment, raw byte = % | 0–100 |
 | `motor_out_percent` | 0xB1, exhaust fan adjustment, raw byte = % | 0–100 |
 | `bypass_setpoint` | 0xAF, cell bypass temperature, NTC table, °C | 0–25 |
+| `max_fan_speed` | 0xA5, fan-speed bitmask | 1–8 |
+| `preheat_setpoint` | 0xA7, NTC table, °C | −6 to 15 |
+| `defrost_setpoint` | 0xA8, supply fan stop temperature, NTC table, °C | −6 to 15 |
+| `defrost_hysteresis_raw` | 0xB2, three counts per kelvin | 3–30 (1–10 K in Home Assistant) |
 
-All three are published in `vallox/state` (omitted until first response) and can be
+These settings are published in `vallox/state` (omitted until first response) and can be
 set by publishing to `vallox/set`, e.g. `{"motor_in_percent": 90}` or
 `{"bypass_setpoint": 19}`. Values must
 be integers in range; anything else is rejected with a `failed` command result
 (`range`, `readonly` or `unsupported` if the unit never answered the register).
-After a write the register is polled again to confirm the stored value.
+After a write, the firmware polls the register and updates the setting from
+the mainboard reply. On `vallox/command_result`, `sent` reports transmission,
+`verified` reports a matching readback, and `failed` reports a rejection,
+mismatch, or timeout.
 Very low values may effectively stop the fan.
 
-## Read-only extra registers
+### Advanced write enable
+
+Update the firmware and integration together. The four advanced numbers are
+disabled by default in Home Assistant. Enable the entities supported by your
+unit, then turn on **Enable advanced writes** twice within ten seconds. The
+firmware reports the switch state and locks again after five minutes, when
+turned off, or after a reboot. Turning it off cancels queued advanced writes.
+
+Direct MQTT clients can send a separate non-retained
+`{"advanced_writes_enabled": true}` command, then send the integer setting once
+the state topic reports that writes are enabled. The firmware requires a
+previously received, in-range reading from the target register. Confirm support
+in the unit's control-panel manual, including whether the optional preheater is
+installed. See the [Digit SE / VKL panel specifications](https://www.airflow.no/wp-content/uploads/2024/04/VAllox-digit-se-teknisk.pdf#page=15)
+for the ranges above.
+
+## Extra register telemetry
 
 These keys are added to the existing `vallox/state` JSON. Existing keys and
 payloads are unchanged. A key is omitted until its first valid response.
@@ -103,7 +126,7 @@ registers are probed only once an hour.
 
 State publishing continues to use MQTT `beginPublish` streaming; ArduinoJson 7's
 elastic `JsonDocument` accommodates the added fields without depending on
-PubSubClient's packet buffer size. Apart from the writable registers listed above, they are read-only. The new
+PubSubClient's packet buffer size. The
 keys are ready to be picked up by MQTT auto-discovery.
 
 RH/CO₂ registers are not periodically polled; existing passive decoding is

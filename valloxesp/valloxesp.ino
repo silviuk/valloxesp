@@ -130,6 +130,12 @@ void handleUpdate(byte * payload, unsigned int length) {
     return;
   }
 
+  // Keep write authorization separate from settings commands.
+  if (d["advanced_writes_enabled"].is<bool>()) {
+    vx.setAdvancedWritesEnabled(d["advanced_writes_enabled"].as<bool>());
+    return;
+  }
+
   if (d["DEBUG"].is<bool>()) {
     boolean debg = d["DEBUG"];
     debug = debg;
@@ -169,9 +175,14 @@ void handleUpdate(byte * payload, unsigned int length) {
     {"motor_in_percent", VX_VARIABLE_MOTOR_IN_PERCENT},
     {"motor_out_percent", VX_VARIABLE_MOTOR_OUT_PERCENT},
     {"bypass_setpoint", VX_VARIABLE_BYPASS_SETPOINT},
+    {"max_fan_speed", VX_VARIABLE_MAX_FAN_SPEED},
+    {"preheat_setpoint", VX_VARIABLE_PREHEAT_SETPOINT},
+    {"defrost_setpoint", VX_VARIABLE_DEFROST_SETPOINT},
+    {"defrost_hysteresis_raw", VX_VARIABLE_DEFROST_HYSTERESIS},
   };
   for (const auto &w : writable) {
     if (d[w.key].is<int>()) vx.setExtraValue(w.variable, d[w.key].as<int>());
+    else if (!d[w.key].isNull()) vx.rejectExtraValue(w.variable);
   }
 
   // Activate boost/fireplace
@@ -203,6 +214,7 @@ void publishState() {
   root["motor_in"] = !vx.isMotorIn();
   root["motor_out"] = !vx.isMotorOut();
   root["front_heating"] = vx.isFrontHeating();
+  root["advanced_writes_enabled"] = vx.advancedWritesEnabled();
  
   // Int values
   root["speed"] = vx.getFanSpeed();
@@ -287,7 +299,7 @@ void temperatureChanged() {
 
 void debugPrint(String message) {
   if (message.startsWith("CMD_RESULT ")) {
-    // Always publish command outcomes (sent / failed) for HA/logging.
+    // Publish command outcomes (sent / verified / failed) for HA/logging.
     JsonDocument root;
     root["message"] = message;
     String out; serializeJson(root, out);
