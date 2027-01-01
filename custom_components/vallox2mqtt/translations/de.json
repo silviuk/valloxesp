@@ -1,0 +1,35 @@
+{
+  "config": {
+    "title": "Vallox2mqtt",
+    "step": {
+      "user": {
+        "title": "Vallox2mqtt einrichten",
+        "data": {
+          "name": "Anzeigename",
+          "state_topic": "MQTT-Status-Topic für Vallox",
+          "command_topic": "MQTT-Befehls-Topic für Vallox",
+          "temperature_state_topic": "MQTT-Status-Topic für die Vallox-Temperatur",
+          "command_result_topic": "MQTT-Topic für Vallox-Befehlsergebnisse"
+        }
+      },
+      "reconfigure": {
+        "title": "Vallox2mqtt neu konfigurieren",
+        "data": {
+          "name": "Anzeigename",
+          "state_topic": "MQTT-Status-Topic für Vallox",
+          "command_topic": "MQTT-Befehls-Topic für Vallox",
+          "temperature_state_topic": "MQTT-Status-Topic für die Vallox-Temperatur",
+          "command_result_topic": "MQTT-Topic für Vallox-Befehlsergebnisse"
+        }
+      }
+    },
+    "error": {
+      "mqtt": "Diese Integration benötigt MQTT."
+    },
+    "abort": {
+      "single_instance_allowed": "Es ist nur eine Konfiguration zulässig",
+      "reconfigure_successful": "Die Vallox2mqtt-Konfiguration wurde aktualisiert.",
+      "mqtt_required": "Diese Integration benötigt MQTT."
+    }
+  }
+}

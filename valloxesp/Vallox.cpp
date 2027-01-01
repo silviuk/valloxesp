@@ -168,6 +168,7 @@ void Vallox::loop() {
     publishCommandResult("failed", readbackVariable, "readback_timeout", readbackRequestId);
     readbackVariable = 0;
   }
+  processSwitchActivation();
   processWriteQueue();
   processRequestQueue();
 }
@@ -175,6 +176,7 @@ void Vallox::loop() {
 void Vallox::requestLiveRegisters() {
   for (byte i = 0; i < EXTRA_REGISTER_COUNT; ++i)
     if (extraRegisters[i].poll == POLL_LIVE) requestVariable(extraRegisters[i].variable);
+  sendFlags06Req(); // boost/fireplace may start or end without notice
 }
 
 void Vallox::requestSettingRegisters() {
@@ -338,12 +340,16 @@ void Vallox::setHeatingTarget(int cel) {
 }
 
 void Vallox::setSwitchOn() {
-  if (switchActivationPending ||
-      (data.is_switch_active.lastReceived && data.is_switch_active.value)) {
-    if (debugPrintCallback) debugPrintCallback("Boost/fireplace already active or pending");
+  if (switchActivationPending || switchCheckPending) {
+    if (debugPrintCallback) debugPrintCallback("Boost/fireplace activation already pending");
     return;
   }
-  if (!data.flags06.lastReceived) { sendFlags06Req(); return; }
+  // Cached "active" may be out of date: read flags06 first, decodeFlags06() then decides.
+  if (!data.flags06.lastReceived || data.is_switch_active.value) {
+    switchCheckPending = true;
+    startSwitchWait();
+    return;
+  }
   scheduleWrite(VX_VARIABLE_FLAGS_06,
                 data.flags06.value | VX_06_FIREPLACE_FLAG_ACTIVATE,
                 VX_MSG_MAINBOARDS, WK_SWITCH_ON, 1);
@@ -591,7 +597,7 @@ void Vallox::failWrite(const PendingWrite &cmd, const char *reason) {
     data.status.lastReceived = 0;
     sendStatusReq();
   }
-  if (cmd.kind == WK_SWITCH_ON) switchActivationPending = false;
+  if (cmd.kind == WK_SWITCH_ON) clearSwitchActivation();
 }
 
 void Vallox::applyWriteCache(const PendingWrite &cmd) {
@@ -612,8 +618,10 @@ void Vallox::applyWriteCache(const PendingWrite &cmd) {
       requestVariable(VX_VARIABLE_STATUS);
       break;
     case WK_SWITCH_ON:
+      // Block further activates until flags06 confirms or processSwitchActivation() gives up.
       switchActivationPending = true;
-      break; // wait for flags06; block further activates until then
+      startSwitchWait();
+      break;
     case WK_EXTRA: {
       readbackVariable = cmd.variable;
       readbackExpected = cmd.decoded;
@@ -706,13 +714,42 @@ void Vallox::processWriteQueue() {
   }
   if (cmd.kind == WK_SWITCH_ON &&
       data.is_switch_active.lastReceived && data.is_switch_active.value) {
-    switchActivationPending = false;
+    clearSwitchActivation();
     publishCommandResult("failed", cmd.variable, "already_active");
     return;
   }
   transmitVariable(cmd.variable, cmd.value, cmd.target);
   applyWriteCache(cmd);
   publishCommandResult("sent", cmd.variable, "queued", cmd.requestId);
+}
+
+void Vallox::startSwitchWait() {
+  switchWaitAt = switchCheckedAt = millis();
+  sendFlags06Req();
+}
+
+void Vallox::clearSwitchActivation() {
+  switchActivationPending = false;
+  switchCheckPending = false;
+}
+
+// Read flags06 while a boost/fireplace command waits for it; report failure on timeout.
+// Never retransmits: a late or missed reply must not cause a second activation.
+void Vallox::processSwitchActivation() {
+  if (!switchActivationPending && !switchCheckPending) return;
+  unsigned long now = millis();
+  if (now - switchWaitAt < SWITCH_CONFIRM_TIMEOUT) {
+    if (now - switchCheckedAt >= SWITCH_CHECK_INTERVAL) {
+      switchCheckedAt = now;
+      sendFlags06Req();
+    }
+    return;
+  }
+  // Two missed reads or more count as no reply.
+  bool answered = switchActivationPending &&
+                  now - data.flags06.lastReceived <= 2 * SWITCH_CHECK_INTERVAL;
+  clearSwitchActivation();
+  publishCommandResult("failed", VX_VARIABLE_FLAGS_06, answered ? "not_activated" : "no_reply");
 }
 
 void Vallox::transmitVariable(byte variable, byte value, byte target) {
@@ -756,9 +793,13 @@ void Vallox::transmitVariable(byte variable, byte value, byte target) {
 void Vallox::requestVariable(byte variable) {
   // Deduplicate requests, including those already awaiting a reply.
   if (pendingRequest == variable) return;
+  // Reads that confirm a write go first.
+  bool priority = variable == VX_VARIABLE_STATUS ||
+                  (variable == VX_VARIABLE_FLAGS_06 &&
+                   (switchActivationPending || switchCheckPending));
   for (byte i = 0; i < requestCount; ++i) {
     if (requestQueue[i] == variable) {
-      if (variable == VX_VARIABLE_STATUS) {
+      if (priority) {
         for (byte j = i; j > 0; --j) requestQueue[j] = requestQueue[j - 1];
         requestQueue[0] = variable;
       }
@@ -766,7 +807,7 @@ void Vallox::requestVariable(byte variable) {
     }
   }
   if (requestCount < REQUEST_QUEUE_LENGTH) {
-    if (variable == VX_VARIABLE_STATUS) {
+    if (priority) {
       for (byte i = requestCount; i > 0; --i) requestQueue[i] = requestQueue[i - 1];
       requestQueue[0] = variable;
       ++requestCount;
@@ -957,9 +998,10 @@ void Vallox::decodeMessage(const byte message[]) {
     data.fan_speed.lastReceived = now ? now : 1;
     checkStatusChange(&(data.fan_speed.value), hex2FanSpeed(value));
   } else if (variable == VX_VARIABLE_DEFAULT_FAN_SPEED) {
-    if (hex2FanSpeed(value) == NOT_SET) return;
+    int dfs = hex2FanSpeed(value);
+    if (dfs == NOT_SET) dfs = 0; // some units report 0x00
     data.default_fan_speed.lastReceived = now ? now : 1;
-    checkStatusChange(&(data.default_fan_speed.value), hex2FanSpeed(value));
+    checkStatusChange(&(data.default_fan_speed.value), dfs);
   } else if (variable == VX_VARIABLE_STATUS) {
     decodeStatus(value);
   } else if (variable == VX_VARIABLE_IO_08) {
@@ -1025,13 +1067,19 @@ void Vallox::decodeFlags06(byte flags06) {
 
   bool active = (flags06 & VX_06_FIREPLACE_FLAG_IS_ACTIVE) != 0x00;
   checkStatusChange(&(data.is_switch_active.value), active);
+  bool commandWaiting = switchCheckPending;
   if (active) {
-    switchActivationPending = false;
+    clearSwitchActivation();
     for (byte i = 0; i < writeCount; ++i) {
       if (writeQueue[i].kind != WK_SWITCH_ON) continue;
+      commandWaiting = true;
       for (byte j = i + 1; j < writeCount; ++j) writeQueue[j - 1] = writeQueue[j];
       --writeCount; --i;
     }
+    if (commandWaiting) publishCommandResult("failed", VX_VARIABLE_FLAGS_06, "already_active");
+  } else if (commandWaiting) {
+    switchCheckPending = false;
+    setSwitchOn();
   }
 }
 
