@@ -31,5 +31,18 @@
       "reconfigure_successful": "Die Vallox2mqtt-Konfiguration wurde aktualisiert.",
       "mqtt_required": "Diese Integration benötigt MQTT."
     }
+  },
+  "entity": {
+    "binary_sensor": {
+      "fault": { "name": "Störung" },
+      "rh_mode": { "name": "Feuchtebetrieb" }
+    },
+    "sensor": {
+      "default_fan_speed": { "name": "Standard-Lüfterstufe" },
+      "service_period": { "name": "Serviceintervall" },
+      "motor_in_percent": { "name": "Zuluftventilator Prozent" },
+      "motor_out_percent": { "name": "Abluftventilator Prozent" },
+      "last_command_result": { "name": "Letztes Befehlsergebnis" }
+    }
   }
 }
