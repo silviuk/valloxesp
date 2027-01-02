@@ -19,6 +19,26 @@ The separate writable Bypass number is still available.
   your Home Assistant configuration directory so it creates or updates
   `custom_components/vallox2mqtt`. Restart Home Assistant after the update.
 
+## 2.2.1
+
+vallox2mqtt 2.2.1 updates only the Home Assistant integration. Use it with
+ValloxESP firmware 2.2.0. All seven new entities are read-only.
+
+- **Enabled by default** — Fault, Humidity mode, Supply fan percent,
+  Extract fan percent, and the diagnostic sensor Last command result.
+  The latter shows `sent`, `verified`, or `failed` for the latest live
+  command result, including boost/fireplace commands.
+- **Disabled by default** — Default fan speed and Service period.
+  Both are diagnostic sensors.
+
+Service Counter keeps its unit "Months" from 2.2.0. Service period uses
+the same unit.
+
+The Bypass, Preheat, and Defrost Setpoint sensors now use the measurement
+state class, so Home Assistant starts collecting long-term statistics for
+them when enabled. Defrost Hysteresis changes from °C to K to match the
+writable control. It had no long-term statistics.
+
 ## 2.2.0
 
 2.2.0 combines fork 2.1.1 with upstream kotope 2.0.1: the boost/fireplace

@@ -5,6 +5,7 @@ import json
 import asyncio
 import re
 import secrets
+from datetime import datetime, timezone
 
 from homeassistant.components.mqtt.const import CONF_STATE_TOPIC, CONF_COMMAND_TOPIC
 from homeassistant.const import CONF_NAME
@@ -17,6 +18,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_send
 CONF_TEMP_STATE_TOPIC = "temperature_state_topic"
 CONF_COMMAND_RESULT_TOPIC = "command_result_topic"
 SIGNAL_STATE_UPDATED = f"{DOMAIN}.updated"
+SIGNAL_COMMAND_RESULT = f"{DOMAIN}.command_result"
 AVAILABLE_MODES = ["HEAT", "FAN"]
 ADVANCED_SETTINGS = {
     "max_fan_speed": "A5",
@@ -24,7 +26,26 @@ ADVANCED_SETTINGS = {
     "defrost_setpoint": "A8",
     "defrost_hysteresis_raw": "B2",
 }
-WRITE_RESULT = re.compile(r"CMD_RESULT (verified|failed) var=0x([A-F0-9]{2}) ([a-z_]+) id=([0-9]{1,10})")
+COMMAND_RESULT = re.compile(
+    r"CMD_RESULT (sent|verified|failed) var=0x([A-F0-9]{2}) ([a-z_]+)(?: id=([0-9]{1,10}))?"
+)
+COMMAND_NAMES = {
+    "06": "boost/fireplace",
+    "71": "boost/fireplace",  # VX_VARIABLE_FLAGS_06 in ValloxESP 2.2.0
+    "29": "fan_speed",
+    "A3": "mode/power",
+    "A4": "heat_target",
+    "A5": "max_fan_speed",
+    "A6": "service_period",
+    "A7": "preheat_setpoint",
+    "A8": "defrost_setpoint",
+    "A9": "default_fan_speed",
+    "AB": "service_counter",
+    "AF": "bypass_setpoint",
+    "B0": "motor_in_percent",
+    "B1": "motor_out_percent",
+    "B2": "defrost_hysteresis",
+}
 WRITE_CHALLENGE = re.compile(r"[a-f0-9]{32}")
 
 _LOGGER = logging.getLogger(__name__)
@@ -87,6 +108,7 @@ class Vallox2mqtt():
         self._command_topic = config.get(CONF_COMMAND_TOPIC,'')
         self._result_topic = config.get(CONF_COMMAND_RESULT_TOPIC, "vallox/command_result")
         self._pending_settings = {}
+        self.last_command_result = None
         self._subscriptions = []
         self._topic_keys = {}
         self._qos = 0 # TODO: Take these from config
@@ -158,18 +180,32 @@ class Vallox2mqtt():
         )
 
     async def _setting_result_received(self, msg):
-        """Resolve only a terminal result for this request and register."""
+        """Record live results and resolve matching terminal writes."""
         if msg.retain:
             return
         try:
             data = json.loads(msg.payload)
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, RecursionError):
             return
         message = data.get("message") if isinstance(data, dict) else None
-        result = WRITE_RESULT.fullmatch(message) if isinstance(message, str) else None
+        result = COMMAND_RESULT.fullmatch(message) if isinstance(message, str) else None
         if result is None:
             return
         status, register, reason, request_id = result.groups()
+        attributes = {
+            "command": COMMAND_NAMES.get(register, "unknown"),
+            "register": f"0x{register}",
+            "reason": reason,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "message": message,
+        }
+        if request_id is not None:
+            attributes["request_id"] = int(request_id)
+        self.last_command_result = (status, attributes)
+        async_dispatcher_send(self._hass, SIGNAL_COMMAND_RESULT)
+
+        if status == "sent" or request_id is None:
+            return
         pending = self._pending_settings.get(int(request_id))
         if pending is None:
             return

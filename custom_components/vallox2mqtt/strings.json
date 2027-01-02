@@ -31,5 +31,18 @@
       "reconfigure_successful": "Vallox2mqtt configuration updated.",
       "mqtt_required": "MQTT is required for this integration."
     }
+  },
+  "entity": {
+    "binary_sensor": {
+      "fault": { "name": "Fault" },
+      "rh_mode": { "name": "Humidity mode" }
+    },
+    "sensor": {
+      "default_fan_speed": { "name": "Default fan speed" },
+      "service_period": { "name": "Service period" },
+      "motor_in_percent": { "name": "Supply fan percent" },
+      "motor_out_percent": { "name": "Extract fan percent" },
+      "last_command_result": { "name": "Last command result" }
+    }
   }
 }

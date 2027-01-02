@@ -30,6 +30,8 @@ async def async_setup_entry(hass, entry, async_add_devices):
       ValloxDigitAttributedBinarySensor(hass, entry, "Front Heating", 'front_heating'),
       ValloxDigitAttributedBinarySensor(hass, entry, "Service Needed", 'service_needed', 'problem'),
       ValloxDigitAttributedBinarySensor(hass, entry, "Post Heating", 'heating'),
+      ValloxDigitAttributedBinarySensor(hass, entry, None, "fault", "problem"),
+      ValloxDigitAttributedBinarySensor(hass, entry, None, "rh_mode"),
       # Read-only extra registers: diagnostic and disabled by default.
       ValloxDigitAttributedBinarySensor(hass, entry, "Cell Freeze Alarm", 'cell_freeze_alarm', 'problem', enabled_default=False, entity_category=EntityCategory.DIAGNOSTIC),
       ValloxDigitAttributedBinarySensor(hass, entry, "Filter Warning", 'filter_warning', 'problem', enabled_default=False, entity_category=EntityCategory.DIAGNOSTIC),
@@ -69,31 +71,33 @@ class ValloxDigitAttributedBinarySensor(ValloxDigitBinarySensor):
         super().__init__(hass, entry)
         self._attr_entity_registry_enabled_default = enabled_default
         self._attr_entity_category = entity_category
-        self._attr_name = attr_name
+        self._key = attr_name
         self._fname = fname
+        if fname is None:
+            self._attr_has_entity_name = True
+            self._attr_translation_key = attr_name
         self._device_class = device_class
 
     @property
     def unique_id(self):
         """Return a unique ID to use for this entity."""
-        return f"{DOMAIN}_{self._attr_name}"
+        return f"{DOMAIN}_{self._key}"
 
     @property
     def name(self):
         """Return the name of the binary device."""
+        if self._fname is None:
+            return super().name
         return f"{self._vallox2mqtt._name} {self._fname}"
 
     @property
     def is_on(self):
         """Return true if the binary sensor is on."""
-        return self._vallox2mqtt._attrs.get(self._attr_name)
+        return self._vallox2mqtt._attrs.get(self._key)
 
     @property
     def available(self) -> bool:
-        if self._attr_name in self._vallox2mqtt._attrs:
-          return self._vallox2mqtt._attrs[self._attr_name] is not None
-        else:
-          return False
+        return self.is_on is not None
 
     @property
     def device_class(self):
