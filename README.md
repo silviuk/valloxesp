@@ -19,6 +19,15 @@ The separate writable Bypass number is still available.
   your Home Assistant configuration directory so it creates or updates
   `custom_components/vallox2mqtt`. Restart Home Assistant after the update.
 
+## 2.2.0
+
+2.2.0 combines fork 2.1.1 with upstream kotope 2.0.1: the boost/fireplace
+switch stuck-pending fix (#59), the default fan speed 0 fix for Digit SE,
+and German translations, including the fork's configuration options.
+There are no MQTT topic or JSON key changes. Advanced preheat/defrost writes
+are still compiled off by default (`VALLOX_ENABLE_PREHEAT_WRITES` and
+`VALLOX_ENABLE_DEFROST_WRITES` remain 0).
+
 # ESP-01 (valloxesp)
 See guide at https://www.creatingsmarthome.com/?p=73
 
